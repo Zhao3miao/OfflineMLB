@@ -31,7 +31,7 @@ from utils.experiment_utils import add_common_train_args, add_actor_update_args,
 from utils.train_current import move_batch, set_requires_grad
 
 
-def make_loader(arrays, normalization, args, differential):
+def make_loader(arrays, normalization, args, differential, drop_last=False):
     dataset = HistoryAttentionTransitionDataset(
         arrays, normalization, history_length=args.history_length
     )
@@ -52,6 +52,7 @@ def make_loader(arrays, normalization, args, differential):
             dataset,
             batch_size=args.batch_size,
             shuffle=True,
+            drop_last=drop_last,
             generator=generator,
             num_workers=0,
             collate_fn=collate_history_attention_transitions,

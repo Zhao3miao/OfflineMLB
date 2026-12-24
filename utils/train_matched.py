@@ -7,16 +7,34 @@ import numpy as np
 import torch
 from agent.attention_data import load_attention_dataset, training_normalization
 from agent.attention_sac import AttentionSACActor, AttentionSACCritic, critic_loss, make_target_critic, soft_update
-from agent.history_attention_sac import HistoryAttentionSACActor, HistoryAttentionSACCritic, matched_differential_loss
-from agent.user_attention_link_sac import REPRESENTATION as USER_ATTENTION_REPRESENTATION, UserAttentionLinkActor, UserAttentionLinkCritic, MEAN_ATTENTION_POOLING
+from agent.history_attention_sac import (
+    HistoryAttentionSACActor, HistoryAttentionSACCritic,
+    build_cross_group_permutation, matched_differential_loss, paired_differential_loss,
+)
+from agent.history_fusion_link_sac import (
+    PROJECTED_MEAN_POOLING, PROJECTED_MEAN_REPRESENTATION,
+    HistoryFusionLinkSACActor, HistoryFusionLinkSACCritic,
+)
+from agent.user_attention_link_sac import (
+    ATTENTION_ONLY_POOLING, ATTENTION_ONLY_REPRESENTATION, MEAN_ATTENTION_POOLING,
+    REPRESENTATION as USER_ATTENTION_REPRESENTATION, UserAttentionLinkActor, UserAttentionLinkCritic,
+)
+from utils.reward_relabel import relabel_rewards
 from utils.train_current import move_batch, set_requires_grad
 from utils.train_history import make_loader
 from utils.experiment_utils import atomic_checkpoint, checkpoint_name, resolve_checkpoint_steps, set_cpu_threads, write_json
 ALGORITHM = "matched_differential_sac"
-REPRESENTATIONS = {"attention_sac": (AttentionSACActor, AttentionSACCritic),
-                  "history_attention_sac": (HistoryAttentionSACActor, HistoryAttentionSACCritic),
-                  USER_ATTENTION_REPRESENTATION: (UserAttentionLinkActor, UserAttentionLinkCritic)}
-ATTENTION_REPRESENTATIONS = LINK_REPRESENTATIONS = DIAGNOSTIC_REPRESENTATIONS = (USER_ATTENTION_REPRESENTATION,)
+DIFFERENTIAL_PAIRINGS = ("none", "matched", "random", "cross_group")
+REPRESENTATIONS = {
+    "attention_sac": (AttentionSACActor, AttentionSACCritic),
+    "history_attention_sac": (HistoryAttentionSACActor, HistoryAttentionSACCritic),
+    PROJECTED_MEAN_REPRESENTATION: (HistoryFusionLinkSACActor, HistoryFusionLinkSACCritic),
+    ATTENTION_ONLY_REPRESENTATION: (UserAttentionLinkActor, UserAttentionLinkCritic),
+    USER_ATTENTION_REPRESENTATION: (UserAttentionLinkActor, UserAttentionLinkCritic),
+}
+ATTENTION_REPRESENTATIONS = (USER_ATTENTION_REPRESENTATION, ATTENTION_ONLY_REPRESENTATION)
+LINK_REPRESENTATIONS = (PROJECTED_MEAN_REPRESENTATION, ATTENTION_ONLY_REPRESENTATION, USER_ATTENTION_REPRESENTATION)
+DIAGNOSTIC_REPRESENTATIONS = LINK_REPRESENTATIONS
 def resolve_args(args):
     args.actor_update_interval = getattr(args, "actor_update_interval", 1)
     if not 1 <= args.actor_update_interval <= args.train_steps:
@@ -59,9 +77,15 @@ def build_models(arrays, args):
     }
     if args.representation in LINK_REPRESENTATIONS:
         config.update(history_length=args.history_length, summary_dim=args.summary_dim,
-                      temporal_dim=args.temporal_dim)
-        if args.representation in ATTENTION_REPRESENTATIONS:
-            config.update(fusion="residual", attention_heads=getattr(args, "attention_heads", 2))
+                      temporal_dim=args.temporal_dim, fusion="residual")
+        if args.representation == PROJECTED_MEAN_REPRESENTATION:
+            config.update(project_mean=True)
+        elif args.representation in ATTENTION_REPRESENTATIONS:
+            config.update(
+                attention_heads=getattr(args, "attention_heads", 2),
+                link_pooling=(ATTENTION_ONLY_POOLING if args.representation == ATTENTION_ONLY_REPRESENTATION
+                              else MEAN_ATTENTION_POOLING),
+            )
     else:
         config.update(embedding_dim=args.embedding_dim, num_heads=args.num_heads)
         if args.representation == "history_attention_sac":
@@ -81,10 +105,17 @@ def model_inputs(batch, representation, following=False):
 
 def train(args, use_matched=True):
     args = resolve_args(args)
-    if args.detach_differential_encoder and not use_matched:
-        raise ValueError("detach-differential-encoder requires matched training")
-    if args.shared_target_noise and not use_matched:
-        raise ValueError("shared-target-noise requires matched training")
+    pairing = getattr(args, "differential_pairing", None)
+    if pairing is None:
+        pairing = "matched" if (use_matched and args.differential_weight > 0) else "none"
+    if pairing not in DIFFERENTIAL_PAIRINGS:
+        raise ValueError("Unsupported differential-pairing: %s" % pairing)
+    use_differential_loss = pairing != "none" and args.differential_weight > 0
+    use_matched_sampling = use_matched if pairing in ("none", "matched") else (pairing == "cross_group")
+    if args.detach_differential_encoder and not use_differential_loss:
+        raise ValueError("detach-differential-encoder requires differential training")
+    if args.shared_target_noise and not use_matched_sampling:
+        raise ValueError("shared-target-noise requires matched sampling")
     set_cpu_threads(args.cpu_threads)
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -96,6 +127,18 @@ def train(args, use_matched=True):
     arrays = load_attention_dataset(args.dataset)
     if len(arrays["action"]) < args.batch_size:
         raise ValueError("Dataset has fewer transitions than batch-size")
+    reward_objective = getattr(args, "reward_objective", "lb") or "lb"
+    relabel_stats = None
+    if reward_objective != "lb":
+        arrays, relabel_stats = relabel_rewards(
+            arrays, reward_objective,
+            tp_budget=getattr(args, "tp_budget", None),
+            lb_reference_scale=args.reward_scale,
+        )
+        # Rewards are already variance-matched to scaled LB.
+        effective_reward_scale = 1.0
+    else:
+        effective_reward_scale = args.reward_scale
     # Separate scenes can reuse trajectory labels such as rollout_0. Keep
     # history windows within a scene as well as within a trajectory.
     if not branch_data:
@@ -103,9 +146,15 @@ def train(args, use_matched=True):
             json.dumps([str(scene), str(trajectory)])
             for scene, trajectory in zip(arrays["scenario_id"], arrays["trajectory_id"])
         ])
+    group_codes = np.asarray([
+        "%s::%d" % (str(scene), int(step))
+        for scene, step in zip(arrays["scenario_id"], arrays["time_step"])
+    ])
+    pair_rng = np.random.default_rng(args.seed + 1000003)
     normalization = training_normalization(arrays, getattr(args, "rsrp_normalization", "fixed"))
     dataset, loader = make_loader(
-        arrays, normalization, args, differential=use_matched)
+        arrays, normalization, args, differential=use_matched_sampling,
+        drop_last=(pairing == "random"))
     iterator = iter(loader)
     actor, critic, model_config = build_models(arrays, args)
     actor, critic = actor.to(device), critic.to(device)
@@ -117,27 +166,39 @@ def train(args, use_matched=True):
     output.mkdir(parents=True, exist_ok=True)
     write_json(output / "normalization.json", normalization)
     checkpoint_steps = set(resolve_checkpoint_steps(args.train_steps, args.checkpoint_interval))
+    algorithm_by_pairing = {
+        "none": "sac",
+        "matched": ALGORITHM,
+        "random": "random_pair_differential_sac",
+        "cross_group": "cross_group_differential_sac",
+    }
     metadata = {
         "actor_update_interval": args.actor_update_interval,
         "target_update_interval": 1,
         "normalization": normalization,
-        "algorithm": ALGORITHM if use_matched else "sac",
+        "algorithm": algorithm_by_pairing[pairing] if use_differential_loss else "sac",
         # Keep the architecture identifier recognized by existing evaluators.
         "model_type": args.representation,
         "representation": args.representation,
-        "differential_weight": args.differential_weight if use_matched else 0.0,
+        "differential_weight": args.differential_weight if use_differential_loss else 0.0,
+        "differential_pairing": pairing if use_differential_loss else "none",
+        "reward_objective": reward_objective,
+        "tp_budget": getattr(args, "tp_budget", None),
+        "reward_relabel": relabel_stats,
         "sampling": (("matched_same_state_distinct_actions" if branch_data else
-                      "matched_scenario_time_distinct_trajectories") if use_matched else "shuffled_transitions"),
+                      "matched_scenario_time_distinct_trajectories") if use_matched_sampling else "shuffled_transitions"),
         "data_semantics": "same_state_branches_v1" if branch_data else "parallel_trajectories",
-        "matched_group_count": len(loader.batch_sampler.groups) if use_matched else 0,
+        "matched_group_count": len(loader.batch_sampler.groups) if use_matched_sampling else 0,
         "history_length": args.history_length,
         "differential_gradient_scope": (
             "q_heads_only" if args.detach_differential_encoder else
-            "encoder_and_q_heads" if use_matched else "disabled"),
+            "encoder_and_q_heads" if use_differential_loss else "disabled"),
         "target_action_noise": "shared_within_matched_pair" if args.shared_target_noise else "independent",
     }
-    if args.representation in ATTENTION_REPRESENTATIONS:
-        metadata.update(link_pooling=MEAN_ATTENTION_POOLING)
+    if args.representation == PROJECTED_MEAN_REPRESENTATION:
+        metadata.update(link_pooling=PROJECTED_MEAN_POOLING)
+    elif args.representation in ATTENTION_REPRESENTATIONS:
+        metadata.update(link_pooling=model_config["link_pooling"])
     actor_updates = 0
     with (output / "training_metrics.jsonl").open("w", encoding="utf-8") as log:
         for step in range(1, args.train_steps + 1):
@@ -158,12 +219,26 @@ def train(args, use_matched=True):
                 next_action, next_log_prob = actor.sample(*following)
                 next_q1, next_q2 = target_critic(*following, next_action)
                 next_value = torch.min(next_q1, next_q2) - args.alpha * next_log_prob
-                target_q = args.reward_scale * batch["reward"] + args.gamma * (
+                target_q = effective_reward_scale * batch["reward"] + args.gamma * (
                     1.0 - batch["terminal"]) * next_value
 
             q1, q2 = critic(*current, batch["action"])
-            if use_matched:
-                loss, absolute, differential = matched_differential_loss(q1, q2, target_q, args.differential_weight)
+            if use_differential_loss:
+                if pairing == "matched":
+                    loss, absolute, differential = matched_differential_loss(
+                        q1, q2, target_q, args.differential_weight)
+                elif pairing == "random":
+                    loss, absolute, differential = paired_differential_loss(
+                        q1, q2, target_q, args.differential_weight, partner_indices=None)
+                else:
+                    batch_groups = group_codes[batch["index"].detach().cpu().numpy()]
+                    even_groups, odd_groups = batch_groups[0::2], batch_groups[1::2]
+                    if not np.array_equal(even_groups, odd_groups):
+                        raise ValueError("Cross-group pairing requires matched adjacent input pairs")
+                    perm = build_cross_group_permutation(even_groups, pair_rng)
+                    partner_indices = torch.as_tensor(perm, dtype=torch.long, device=device)
+                    loss, absolute, differential = paired_differential_loss(
+                        q1, q2, target_q, args.differential_weight, partner_indices=partner_indices)
             else:
                 loss = absolute = critic_loss(q1, q2, target_q)
                 differential = loss.new_zeros(())

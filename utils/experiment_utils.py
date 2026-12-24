@@ -25,20 +25,55 @@ from agent.history_attention_sac import (
     HistoryAttentionSACActor,
     MatchedDifferentialHistorySACActor,
 )
-from agent.user_attention_link_sac import REPRESENTATION as USER_ATTENTION_REPRESENTATION, UserAttentionLinkActor, MEAN_ATTENTION_POOLING
+from agent.history_fusion_link_sac import (
+    PROJECTED_MEAN_REPRESENTATION,
+    HistoryFusionLinkSACActor,
+)
+from agent.user_attention_link_sac import (
+    ATTENTION_ONLY_POOLING,
+    ATTENTION_ONLY_REPRESENTATION,
+    MEAN_ATTENTION_POOLING,
+    REPRESENTATION as USER_ATTENTION_REPRESENTATION,
+    UserAttentionLinkActor,
+)
 from agent.transformer_sac_agent import TransformerSACActor
 from env import CIOLoadBalancingEnv, RealDataCIOLoadBalancingEnv
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILES = ("steady", "tide", "decay", "surge")
+T_CRIT_95 = {
+    1: 12.706204736432095,
+    2: 4.302652729911275,
+    3: 3.182446305284263,
+    4: 2.7764451051977987,
+    5: 2.5705818366147395,
+    6: 2.4469118487916806,
+    7: 2.3646242510102993,
+    8: 2.3060041350333704,
+    9: 2.2621571627409915,
+}
 
 ACTOR_CLASSES = {
     "attention_sac": AttentionSACActor, "history_attention_sac": HistoryAttentionSACActor,
     "matched_differential_history_sac": MatchedDifferentialHistorySACActor,
     "cql": AttentionSACActor, "history_cql": HistoryAttentionSACActor,
     "iql": AttentionSACActor, "history_iql": HistoryAttentionSACActor,
-    "transformer_sac": TransformerSACActor, USER_ATTENTION_REPRESENTATION: UserAttentionLinkActor,
+    "transformer_sac": TransformerSACActor,
+    PROJECTED_MEAN_REPRESENTATION: HistoryFusionLinkSACActor,
+    ATTENTION_ONLY_REPRESENTATION: UserAttentionLinkActor,
+    USER_ATTENTION_REPRESENTATION: UserAttentionLinkActor,
 }
+
+
+def t_ci95_half_width(values):
+    """Half-width of the two-sided 95% Student's t confidence interval."""
+    arr = np.asarray(values, dtype=np.float64)
+    n = int(arr.size)
+    if n < 2:
+        return 0.0
+    if (n - 1) not in T_CRIT_95:
+        raise ValueError("Unsupported sample size for 95%% t interval: %d" % n)
+    return float(T_CRIT_95[n - 1] * np.std(arr, ddof=1) / np.sqrt(n))
 
 
 def read_json(path):
@@ -187,9 +222,13 @@ def load_actor(checkpoint_path, device):
     model_type = checkpoint.get("model_type")
     if model_type not in ACTOR_CLASSES:
         raise ValueError("Unsupported model type: %s" % model_type)
-    if model_type == USER_ATTENTION_REPRESENTATION and checkpoint["model_config"].get("link_pooling", MEAN_ATTENTION_POOLING) != MEAN_ATTENTION_POOLING:
-        raise ValueError("Checkpoint must use the full mean-plus-attention Link representation")
-    actor = ACTOR_CLASSES[model_type](**checkpoint["model_config"]).to(device)
+    model_config = dict(checkpoint["model_config"])
+    if model_type in (USER_ATTENTION_REPRESENTATION, ATTENTION_ONLY_REPRESENTATION):
+        pooling = model_config.get("link_pooling", MEAN_ATTENTION_POOLING)
+        if pooling not in (MEAN_ATTENTION_POOLING, ATTENTION_ONLY_POOLING):
+            raise ValueError("Unsupported Link pooling: %s" % pooling)
+        model_config.pop("load_mode", None)
+    actor = ACTOR_CLASSES[model_type](**model_config).to(device)
     actor.load_state_dict(checkpoint["actor"])
     actor.eval()
     return actor, checkpoint["normalization"], checkpoint["model_config"], model_type
@@ -212,12 +251,38 @@ def make_actor_step(actor, normalization, model_config, model_type, device):
     return select
 
 
-def run_episode(environment, select_action, seed, max_steps=0):
+def _snapshot_gain_metrics(environment, tp_budget=None):
+    """Compute per-step PM Gain (Eq. 31) and optional TP Gain vs strongest-RSRP."""
+    from utils.reward_relabel import peak_mean_load, throughput_mbps
+
+    serv = np.zeros((3, 10), dtype=np.float64)
+    ref = np.zeros((3, 10), dtype=np.float64)
+    for device in environment.active_devices:
+        meas = device["rsrp_measurements"]
+        mask = device["measurement_mask"]
+        c_serv = int(device["connected_bs"]["id"]) - 1
+        rsrp_serv = float(meas[c_serv + 1])
+        mcs_serv = int(np.clip(9.0 * (rsrp_serv + 110.0) / 45.0, 0.0, 9.0))
+        serv[c_serv, mcs_serv] += 1.0
+        best_bs = max((int(bs) for bs, ok in mask.items() if ok), key=lambda bs: float(meas[bs]))
+        rsrp_best = float(meas[best_bs])
+        mcs_best = int(np.clip(9.0 * (rsrp_best + 110.0) / 45.0, 0.0, 9.0))
+        ref[best_bs - 1, mcs_best] += 1.0
+    pm_gain = float(peak_mean_load(ref) - peak_mean_load(serv))
+    tp_gain = (
+        float(throughput_mbps(serv, int(tp_budget)) - throughput_mbps(ref, int(tp_budget)))
+        if tp_budget is not None else None
+    )
+    return pm_gain, tp_gain
+
+
+def run_episode(environment, select_action, seed, max_steps=0, gain_objective=None, tp_budget=None):
     """Roll out one episode; returns per-episode metrics and raw step data."""
     observation, _ = environment.reset(seed=seed)
     history = deque(maxlen=64)
     history.append(observation_to_attention_inputs(environment, observation))
     rewards, load_stds, blockings, handovers, steps = [], [], [], [], 0
+    pm_gains, tp_gains = [], []
     done = False
     while not done:
         if max_steps > 0 and steps >= max_steps:
@@ -229,15 +294,26 @@ def run_episode(environment, select_action, seed, max_steps=0):
         load_stds.append(float(-info.get("load_balance", float("nan"))))
         blockings.append(float(info.get("blocking", float("nan"))))
         handovers.append(float(info.get("handover_count", 0.0)))
+        if gain_objective in ("pm_gain", "tp_gain"):
+            pm_val, tp_val = _snapshot_gain_metrics(environment, tp_budget=tp_budget)
+            pm_gains.append(pm_val)
+            if tp_val is not None:
+                tp_gains.append(tp_val)
         steps += 1
         done = terminal or truncated
-    return {"steps": steps, "return": float(sum(rewards)),
-            "mean_load_std": float(np.mean(load_stds)) if load_stds else float("nan"),
-            "mean_blocking": float(np.mean(blockings)) if blockings else float("nan"),
-            "total_handovers": float(sum(handovers))}
+    row = {"steps": steps, "return": float(sum(rewards)),
+           "mean_load_std": float(np.mean(load_stds)) if load_stds else float("nan"),
+           "mean_blocking": float(np.mean(blockings)) if blockings else float("nan"),
+           "total_handovers": float(sum(handovers))}
+    if pm_gains:
+        row["mean_peak_mean_gain"] = float(np.mean(pm_gains))
+    if tp_gains:
+        row["mean_tp_gain_mbps"] = float(np.mean(tp_gains))
+    return row
 
 
-def evaluate_model(checkpoint_path, targets, device, seed, max_steps=0, expected_types=None):
+def evaluate_model(checkpoint_path, targets, device, seed, max_steps=0, expected_types=None,
+                   gain_objective=None, tp_budget=None):
     actor, normalization, model_config, model_type = load_actor(checkpoint_path, device)
     if expected_types is not None and model_type not in expected_types:
         raise ValueError("Checkpoint model_type=%s not in %s" % (model_type, expected_types))
@@ -246,17 +322,28 @@ def evaluate_model(checkpoint_path, targets, device, seed, max_steps=0, expected
     for index, target in enumerate(targets):
         environment = load_environment(target)
         try:
-            row = run_episode(environment, select, seed + index, max_steps)
+            row = run_episode(
+                environment, select, seed + index, max_steps,
+                gain_objective=gain_objective, tp_budget=tp_budget,
+            )
             row.update({"scenario_id": target["scenario_id"], "profile": target["profile"], "kind": target["kind"]})
             episodes.append(row)
         finally:
             environment.close()
     values = [episode["mean_load_std"] for episode in episodes if np.isfinite(episode["mean_load_std"])]
-    return {"checkpoint": str(checkpoint_path), "seed": seed, "model_type": model_type,
-            "model_config": model_config, "normalization": normalization, "episodes": episodes,
-            "mean_load_std": float(np.mean(values)) if values else float("nan"),
-            "std_across_scenarios": float(np.std(values)) if len(values) > 1 else 0.0,
-            "evaluation_policy": "deterministic", "num_episodes": len(episodes)}
+    result = {"checkpoint": str(checkpoint_path), "seed": seed, "model_type": model_type,
+              "model_config": model_config, "normalization": normalization, "episodes": episodes,
+              "mean_load_std": float(np.mean(values)) if values else float("nan"),
+              "std_across_scenarios": float(np.std(values)) if len(values) > 1 else 0.0,
+              "evaluation_policy": "deterministic", "num_episodes": len(episodes)}
+    if gain_objective in ("pm_gain", "tp_gain"):
+        pm_vals = [ep["mean_peak_mean_gain"] for ep in episodes if "mean_peak_mean_gain" in ep]
+        if pm_vals:
+            result["mean_peak_mean_gain"] = float(np.mean(pm_vals))
+        tp_vals = [ep["mean_tp_gain_mbps"] for ep in episodes if "mean_tp_gain_mbps" in ep]
+        if tp_vals:
+            result["mean_tp_gain_mbps"] = float(np.mean(tp_vals))
+    return result
 
 
 def baseline_step(policy, environment, seed):
@@ -270,7 +357,63 @@ def baseline_step(policy, environment, seed):
     return select
 
 
+def evaluate_recorded_association(targets, seed=42, max_steps=0):
+    """Evaluate recorded serving-cell associations on MRO windows (Eq. 7) and Fixed-CIO agreement."""
+    rates_per_prb = np.arange(1, 11, dtype=np.float64) * 90_000.0
+    prbs_per_mcs = np.ceil(1_024_000.0 / rates_per_prb)
+    episodes = []
+    for index, target in enumerate(targets):
+        if target["kind"] != "mro":
+            raise ValueError("recorded_association is defined only for measurement-driven MRO targets")
+        env = load_environment(target)
+        try:
+            s = env.scenario
+            steps_total = len(s.step_offsets) - 2
+            limit = min(steps_total, max_steps) if max_steps > 0 else steps_total
+            stds, agreements = [], []
+            for t in range(limit):
+                a, b = int(s.step_offsets[t + 1]), int(s.step_offsets[t + 2])
+                if b <= a:
+                    continue
+                mask = s.measurement_mask[a:b]
+                signals = np.where(mask, s.rsrp[a:b], -np.inf).astype(np.float64)
+                ref = s.initial_association[a:b].astype(np.int64) - 1
+                rows = np.arange(b - a)
+                ref_rsrp = signals[rows, ref]
+                if not np.all(np.isfinite(ref_rsrp)):
+                    raise ValueError("Unmeasured recorded serving cell in %s at step %d" % (target["scenario_id"], t))
+                mcs = np.clip(9.0 * (ref_rsrp + 110.0) / 45.0, 0.0, 9.0).astype(np.int64)
+                req = np.bincount(ref, weights=prbs_per_mcs[mcs], minlength=3)
+                stds.append(float(np.std(req / 50.0, ddof=0)))
+                fixed_cell = (signals + 2.0 * np.eye(3)[ref]).argmax(axis=1)
+                agreements.append(float(np.mean(fixed_cell == ref)))
+            episodes.append({
+                "scenario_id": target["scenario_id"],
+                "profile": target["profile"],
+                "kind": target["kind"],
+                "steps": len(stds),
+                "mean_load_std": float(np.mean(stds)) if stds else float("nan"),
+                "fixed_cio_agreement": float(np.mean(agreements)) if agreements else float("nan"),
+            })
+        finally:
+            env.close()
+    values = [ep["mean_load_std"] for ep in episodes if np.isfinite(ep["mean_load_std"])]
+    agrees = [ep["fixed_cio_agreement"] for ep in episodes if np.isfinite(ep["fixed_cio_agreement"])]
+    return {
+        "policy": "recorded_association",
+        "seed": seed,
+        "episodes": episodes,
+        "mean_load_std": float(np.mean(values)) if values else float("nan"),
+        "fixed_cio_agreement": float(np.mean(agrees)) if agrees else float("nan"),
+        "std_across_scenarios": float(np.std(values)) if len(values) > 1 else 0.0,
+        "evaluation_policy": "recorded_association",
+        "num_episodes": len(episodes),
+    }
+
+
 def evaluate_baseline(targets, policy, seed, max_steps=0):
+    if policy == "recorded_association":
+        return evaluate_recorded_association(targets, seed=seed, max_steps=max_steps)
     if policy not in ("static_cio", "random"):
         raise ValueError("Unsupported baseline policy: %s" % policy)
     episodes = []

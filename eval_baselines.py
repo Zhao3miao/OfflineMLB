@@ -14,7 +14,7 @@ import numpy as np
 from agent.clairvoyant_greedy import ClairvoyantGreedyPolicy
 from utils.experiment_utils import collect_targets, evaluate_baseline, load_environment, run_episode, write_json
 
-POLICIES = ("static_cio", "random", "clairvoyant_greedy")
+POLICIES = ("recorded_association", "static_cio", "random", "clairvoyant_greedy")
 
 
 def evaluate_greedy(targets, seed, max_steps, num_candidates, mode="next"):
@@ -55,8 +55,10 @@ def evaluate(args):
     output_dir.mkdir(parents=True, exist_ok=True)
     summary = {}
     policies = getattr(args, "policies", POLICIES)
-    for policy in ("static_cio", "random"):
+    for policy in ("recorded_association", "static_cio", "random"):
         if policy not in policies:
+            continue
+        if policy == "recorded_association" and any(t["kind"] != "mro" for t in targets):
             continue
         result = evaluate_baseline(targets, policy, args.seed, args.max_steps)
         write_json(output_dir / (policy + ".json"), result)
@@ -70,7 +72,7 @@ def evaluate(args):
         summary[name] = greedy["mean_load_std"]
         print("%s mean_load_std=%.6f" % (name, greedy["mean_load_std"]), flush=True)
     # Both greedy modes may be evaluated in separate invocations.
-    for name in ("static_cio", "random", "current_state_greedy", "clairvoyant_greedy"):
+    for name in ("recorded_association", "static_cio", "random", "current_state_greedy", "clairvoyant_greedy"):
         path = output_dir / (name + ".json")
         if path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))

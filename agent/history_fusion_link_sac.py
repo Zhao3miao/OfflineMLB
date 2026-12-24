@@ -12,6 +12,8 @@ from agent.link_snapshot_sac import LinkSnapshotEncoder, mlp
 
 
 CIO_CONDITIONED_REPRESENTATION = "cio_conditioned_residual_link_snapshot_sac"
+PROJECTED_MEAN_REPRESENTATION = "projected_mean_residual_link_snapshot_sac"
+PROJECTED_MEAN_POOLING = "mean_linear_relu"
 
 FUSION_REPRESENTATIONS = {
     "residual_link_snapshot_sac": "residual",
@@ -19,12 +21,14 @@ FUSION_REPRESENTATIONS = {
     "action_conditioned_residual_link_snapshot_sac": "residual",
     "action_conditioned_gated_link_snapshot_sac": "gated",
     CIO_CONDITIONED_REPRESENTATION: "residual",
+    PROJECTED_MEAN_REPRESENTATION: "residual",
 }
 
 
 class HistoryFusionLinkEncoder(LinkSnapshotEncoder):
     def __init__(self, token_dim=9, global_dim=7, history_length=5,
-                 summary_dim=32, temporal_dim=64, fusion="gated", user_cio_conditioned=False):
+                 summary_dim=32, temporal_dim=64, fusion="gated", user_cio_conditioned=False,
+                 project_mean=False):
         if fusion not in ("residual", "gated"):
             raise ValueError("fusion must be residual or gated")
         super().__init__(token_dim, global_dim, history_length, summary_dim, temporal_dim,
@@ -43,6 +47,19 @@ class HistoryFusionLinkEncoder(LinkSnapshotEncoder):
                     self.history_gate = nn.Linear(2 * temporal_dim, temporal_dim)
                     nn.init.zeros_(self.history_gate.weight)
                     nn.init.constant_(self.history_gate.bias, -2.0)
+        self.mean_projection = None
+        if project_mean:
+            # Give the extra layer its own draw without shifting shared weights or SAC noise.
+            with torch.random.fork_rng(devices=[]):
+                torch.default_generator.manual_seed(torch.empty((), dtype=torch.int64).random_().item())
+                self.mean_projection = nn.Sequential(nn.Linear(summary_dim, summary_dim), nn.ReLU())
+
+    def pool_links(self, link_tokens, valid_users, global_obs, count):
+        mean = super().pool_links(link_tokens, valid_users, global_obs, count)
+        if self.mean_projection is None:
+            return mean
+        # The projection bias must not produce a nonzero summary for an empty frame.
+        return self.mean_projection(mean) * valid_users.any(dim=2)[:, :, None, None].to(mean.dtype)
 
     def forward(self, user_history, user_mask, global_history, history_mask):
         frames, population, globals_, valid = self.encode_frames(
@@ -75,13 +92,13 @@ class HistoryFusionLinkEncoder(LinkSnapshotEncoder):
 class HistoryFusionLinkSACActor(HistoryAttentionSACActor):
     def __init__(self, token_dim=9, global_dim=7, action_dim=6, history_length=5,
                  summary_dim=32, temporal_dim=64, hidden_dim=128, fusion="gated",
-                 critic_action_conditioned=False, user_cio_conditioned=False):
+                 critic_action_conditioned=False, user_cio_conditioned=False, project_mean=False):
         nn.Module.__init__(self)
         if action_dim != 6:
             raise ValueError("Expected six directed CIO actions")
         self.history_encoder = HistoryFusionLinkEncoder(
             token_dim, global_dim, history_length, summary_dim, temporal_dim, fusion,
-            user_cio_conditioned=user_cio_conditioned)
+            user_cio_conditioned=user_cio_conditioned, project_mean=project_mean)
         self.body = mlp(self.history_encoder.output_dim, hidden_dim, hidden_dim)
         self.mean = nn.Linear(hidden_dim, action_dim)
         self.log_std = nn.Linear(hidden_dim, action_dim)
@@ -90,13 +107,13 @@ class HistoryFusionLinkSACActor(HistoryAttentionSACActor):
 class HistoryFusionLinkSACCritic(HistoryAttentionSACCritic):
     def __init__(self, token_dim=9, global_dim=7, action_dim=6, history_length=5,
                  summary_dim=32, temporal_dim=64, hidden_dim=128, fusion="gated",
-                 critic_action_conditioned=False, user_cio_conditioned=False):
+                 critic_action_conditioned=False, user_cio_conditioned=False, project_mean=False):
         nn.Module.__init__(self)
         if action_dim != 6:
             raise ValueError("Expected six directed CIO actions")
         self.history_encoder = HistoryFusionLinkEncoder(
             token_dim, global_dim, history_length, summary_dim, temporal_dim, fusion,
-            user_cio_conditioned=user_cio_conditioned)
+            user_cio_conditioned=user_cio_conditioned, project_mean=project_mean)
         self.critic_action_conditioned = bool(critic_action_conditioned)
         self.action_link_projection = (nn.Linear(1, temporal_dim)
                                        if self.critic_action_conditioned else None)

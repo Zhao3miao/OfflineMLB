@@ -11,12 +11,12 @@ import torch
 from agent.attention_data import observation_to_attention_inputs
 from utils.experiment_utils import (
     collect_targets, load_actor, load_environment, make_actor_step, read_json,
-    set_cpu_threads, sha256, write_json,
+    set_cpu_threads, sha256, t_ci95_half_width, write_json,
 )
 
 SCENES = {"map": "Map", "site_a": "Site A", "site_b": "Site B", "site_c": "Site C"}
 METHODS = {"sac_h1": "SAC H=1", "sac_h5": "SAC H=5", "link_mvd_h5": "Link+MVD H=5"}
-SEEDS = (42, 233, 666)
+SEEDS = (42, 233, 666, 888, 999)
 COUNTS = (
     "changed_vs_previous_cio", "changed_vs_zero_cio", "changed_vs_reference",
     "previous_vs_zero_cio", "zero_cio_vs_reference",
@@ -162,11 +162,16 @@ def summarize_association_changes(root):
                 values = np.asarray([run[name] for run in runs], dtype=np.float64) * 100.
                 if not np.isfinite(values).all():
                     raise ValueError("Nonfinite association summary")
-                stats[name] = dict(mean=float(values.mean()), sd=float(values.std(ddof=1)), seed_values=values.tolist())
+                stats[name] = dict(
+                    mean=float(values.mean()),
+                    sd=float(values.std(ddof=1)),
+                    ci95=float(t_ci95_half_width(values)),
+                    seed_values=values.tolist(),
+                )
             rows.append(dict(setting=label, method=method_label, seeds=list(SEEDS),
                              selected_steps=[run["checkpoint_step"] for run in runs], metrics=stats))
             maximum_error = max(maximum_error, *(run["replay_max_abs_error"] for run in runs))
-    summary = dict(schema_version=1, display_scale=100, sd_ddof=1, rows=rows,
+    summary = dict(schema_version=2, display_scale=100, sd_ddof=1, uncertainty="ci95_half_width", rows=rows,
                    replay_max_abs_error=maximum_error,
                    fraction_aggregation="equal_environment_mean(time_mean(changed_users/eligible_users)); empty snapshots excluded",
                    checkpoint_selection="reuse_main_comparison_training_selected_checkpoint",
@@ -176,7 +181,7 @@ def summarize_association_changes(root):
                "Updated vs zero CIO (%)", "Updated vs reference (%)")
     table_rows = []
     for row in rows:
-        values = ["%.2f +/- %.2f" % (row["metrics"][name]["mean"], row["metrics"][name]["sd"]) for name in METRICS[:4]]
+        values = ["%.2f +/- %.2f" % (row["metrics"][name]["mean"], row["metrics"][name]["ci95"]) for name in METRICS[:4]]
         table_rows.append([row["setting"], row["method"]] + values)
     with (root / "summary.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)

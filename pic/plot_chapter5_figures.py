@@ -1,19 +1,18 @@
-"""Recreate the paper figures from anonymized numerical results.
+"""Recreate the paper figures from anonymized five-seed numerical results.
 
-History sensitivity uses selected-checkpoint test means and sample standard
-deviations at H=1/3/5. Training dynamics compare SAC H=5 with Link+MVD H=5
-in four panels: dashed training means, solid test means, and test-only shading
-for sample standard deviations across three seeds. All 15 checkpoints are
-shown without smoothing; values are multiplied by 100 exactly once.
+History sensitivity uses selected-checkpoint test means and pointwise 95%
+Student's t confidence intervals across five seeds at H=1/3/5. Training
+dynamics compare SAC H=5 with Link+MVD H=5 in four panels: dashed training
+means, solid test means, and test-only shading for pointwise 95% confidence
+intervals across five seeds. All 15 checkpoints are shown without smoothing;
+values are multiplied by 100 exactly once.
 """
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import sys
 
 # Limit CPU use when rendering alongside training. No model or CUDA is loaded.
 for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -23,7 +22,8 @@ os.environ["MPLBACKEND"] = "Agg"
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-SEEDS = (42, 233, 666)
+SEEDS = (42, 233, 666, 888, 999)
+T_CRIT_95_DF4 = 2.7764451051977987
 SCENES = {"map": "Map", "site_a": "Site A", "site_b": "Site B", "site_c": "Site C"}
 HISTORY_LENGTHS = (1, 3, 5)
 HISTORY_FAMILIES = ("SAC", "SAC+MVD", "Link", "Link+MVD")
@@ -77,85 +77,50 @@ def digest(path):
 
 
 def write_json(path, value):
-    Path(path).write_text(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-                          encoding="utf-8")
-
-
-def expected_keys(figure):
-    keys = set()
-    for scene in SCENES:
-        for seed in SEEDS:
-            if figure in ("all", "history"):
-                keys.update((scene, seed, family, history) for family in HISTORY_FAMILIES
-                            for history in HISTORY_LENGTHS)
-            if figure in ("all", "convergence"):
-                keys.update((scene, seed, family, history)
-                            for _, family, history in CONVERGENCE_METHODS)
-    return keys
+    Path(path).write_text(
+        json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
 
 
 def summarize(values):
     values = np.asarray(values, dtype=float)
-    if values.shape[0] != 3 or not np.isfinite(values).all():
-        raise ValueError("Expected three finite, aligned seed series")
-    return values.mean(axis=0).tolist(), values.std(axis=0, ddof=1).tolist()
+    if values.shape[0] != len(SEEDS) or not np.isfinite(values).all():
+        raise ValueError("Expected %d finite, aligned seed series" % len(SEEDS))
+    mean = values.mean(axis=0)
+    sd = values.std(axis=0, ddof=1)
+    ci95 = sd * T_CRIT_95_DF4 / math.sqrt(len(SEEDS))
+    return mean.tolist(), sd.tolist(), ci95.tolist()
 
 
 def rendering_settings():
-    return dict(width_inches=7.16, history_height_inches=3.5,
-                convergence_height_inches=4.1, png_dpi=300,
-                history_panel_layout=[2, 2], convergence_panel_layout=[2, 2],
-                convergence_methods=list(CONVERGENCE_DISPLAY_METHODS),
-                convergence_line_styles=dict(train="dashed", test="solid"),
-                convergence_uncertainty=dict(train="none", test="sample_sd"))
-
-
-def export_data(found, figure):
-    data = dict(schema_version=2, seeds=list(SEEDS), metric="100 * mean_load_std",
-                display_scale=100, sd_ddof=1, scenes=list(SCENES.values()),
-                checkpoint_selection="minimum_train_mean_load_std_then_earliest_step",
-                protocol=dict(training_environments=10, test_environments=10,
-                              random_trajectories_per_training_environment=64,
-                              rsrp_normalization="train_zscore", map_reward_scale=10,
-                              measurement_driven_reward_scale=1, evaluation_reward_scale=1,
-                              critic_updates=30000, actor_updates=15000),
-                rendering=rendering_settings(),
-                history=[], convergence=[])
-    for scene, label in SCENES.items():
-        if figure in ("all", "history"):
-            for family in HISTORY_FAMILIES:
-                values, selected_steps = [], []
-                for seed in SEEDS:
-                    runs = [found[(scene, seed, family, h)] for h in HISTORY_LENGTHS]
-                    values.append([100 * run["selected"]["test_mean_load_std"] for run in runs])
-                    selected_steps.append([run["selected"]["step"] for run in runs])
-                mean, sd = summarize(values)
-                data["history"].append(dict(scene=label, method=family, history_lengths=list(HISTORY_LENGTHS),
-                                            seed_test=values, selected_steps=selected_steps, mean=mean, sd=sd))
-        if figure in ("all", "convergence"):
-            for method, family, history in CONVERGENCE_METHODS:
-                runs = [found[(scene, seed, family, history)] for seed in SEEDS]
-                values = [[100 * row["train_mean_load_std"] for row in run["checkpoints"]] for run in runs]
-                mean, sd = summarize(values)
-                test_values = [[100 * row["test_mean_load_std"] for row in run["checkpoints"]] for run in runs]
-                test_mean, test_sd = summarize(test_values)
-                data["convergence"].append(dict(scene=label, method=method, steps=STEPS,
-                                                seed_train=values, mean=mean, sd=sd,
-                                                seed_test=test_values, test_mean=test_mean, test_sd=test_sd))
-    validate_public_data(data, figure)
-    return data
+    return dict(
+        width_inches=7.16,
+        history_height_inches=3.5,
+        convergence_height_inches=4.1,
+        png_dpi=300,
+        history_panel_layout=[2, 2],
+        convergence_panel_layout=[2, 2],
+        convergence_methods=list(CONVERGENCE_DISPLAY_METHODS),
+        convergence_line_styles=dict(train="dashed", test="solid"),
+        convergence_uncertainty=dict(train="none", test="ci95_half_width"),
+        history_uncertainty="ci95_half_width",
+    )
 
 
 def validate_public_data(data, figure):
-    if (data["schema_version"] not in (1, 2) or data["seeds"] != list(SEEDS) or
-            data["display_scale"] != 100 or data["sd_ddof"] != 1 or
-            data["scenes"] != list(SCENES.values())):
-        raise ValueError("Incompatible figure-data schema/statistics")
-    if figure in ("all", "convergence") and data["schema_version"] != 2:
-        raise ValueError("Training/test curves require schema 2")
+    if (
+        data.get("schema_version") != 3
+        or data.get("seeds") != list(SEEDS)
+        or data.get("display_scale") != 100
+        or data.get("sd_ddof") != 1
+        or data.get("scenes") != list(SCENES.values())
+    ):
+        raise ValueError("Incompatible figure-data schema/statistics (expected schema_version=3 and 5 seeds)")
     for name, methods, points, source in (
-            ("history", HISTORY_FAMILIES, list(HISTORY_LENGTHS), "seed_test"),
-            ("convergence", tuple(m[0] for m in CONVERGENCE_METHODS), STEPS, "seed_train")):
+        ("history", HISTORY_FAMILIES, list(HISTORY_LENGTHS), "seed_test"),
+        ("convergence", tuple(m[0] for m in CONVERGENCE_METHODS), STEPS, "seed_train"),
+    ):
         if figure not in ("all", name):
             continue
         records = data[name]
@@ -166,15 +131,18 @@ def validate_public_data(data, figure):
             coordinates = record["history_lengths" if name == "history" else "steps"]
             if coordinates != points:
                 raise ValueError("Misaligned seed observations")
-            statistics = [(source, "mean", "sd")]
+            statistics = [(source, "mean", "sd", "ci95_half_width")]
             if name == "convergence":
-                statistics.append(("seed_test", "test_mean", "test_sd"))
-            for seed_field, mean_field, sd_field in statistics:
-                if np.asarray(record[seed_field]).shape != (3, len(points)):
+                statistics.append(("seed_test", "test_mean", "test_sd", "test_ci95_half_width"))
+            for seed_field, mean_field, sd_field, ci_field in statistics:
+                if np.asarray(record[seed_field]).shape != (len(SEEDS), len(points)):
                     raise ValueError("Misaligned seed observations")
-                mean, sd = summarize(record[seed_field])
-                if not (np.allclose(mean, record[mean_field], rtol=1e-12, atol=1e-12) and
-                        np.allclose(sd, record[sd_field], rtol=1e-12, atol=1e-12)):
+                mean, sd, ci95 = summarize(record[seed_field])
+                if not (
+                    np.allclose(mean, record[mean_field], rtol=1e-12, atol=1e-12)
+                    and np.allclose(sd, record[sd_field], rtol=1e-12, atol=1e-12)
+                    and np.allclose(ci95, record[ci_field], rtol=1e-12, atol=1e-12)
+                ):
                     raise ValueError("Exported statistics differ from the seed observations")
 
 
@@ -190,7 +158,7 @@ def configure_matplotlib():
     })
 
 
-def style_axis(ax, scene, index, records):
+def style_axis(ax, scene, index, records, err_key="ci95_half_width"):
     from matplotlib.ticker import FormatStrFormatter, MaxNLocator
     ax.set_title("(%s) %s" % (chr(ord("a") + index), scene), pad=5)
     ax.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
@@ -200,16 +168,22 @@ def style_axis(ax, scene, index, records):
     ax.tick_params(length=3, width=0.7, pad=3)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    low = min(np.min(np.asarray(r["mean"]) - r["sd"]) for r in records)
-    high = max(np.max(np.asarray(r["mean"]) + r["sd"]) for r in records)
+    low = min(np.min(np.asarray(r["mean"]) - np.asarray(r[err_key])) for r in records)
+    high = max(np.max(np.asarray(r["mean"]) + np.asarray(r[err_key])) for r in records)
     padding = max((high - low) * 0.12, 0.35)
     ax.set_ylim(max(0, low - padding), high + padding)
 
 
 def save_figure(fig, output, name):
     # Fixed page dimensions, so inclusion at textwidth preserves font sizes.
-    fig.savefig(output / (name + ".pdf"), metadata={"Title": name.replace("_", " "),
-                "Author": "", "Subject": "Anonymized three-seed experimental results"})
+    fig.savefig(
+        output / (name + ".pdf"),
+        metadata={
+            "Title": name.replace("_", " "),
+            "Author": "",
+            "Subject": "Five-seed means and pointwise 95% confidence intervals",
+        },
+    )
     fig.savefig(output / (name + ".svg"), metadata={"Title": name.replace("_", " ")})
     fig.savefig(output / (name + ".png"), dpi=300)
     import matplotlib.pyplot as plt
@@ -223,14 +197,16 @@ def plot_history(data, output):
     handles = []
     for index, (scene, ax) in enumerate(zip(data["scenes"], axes.flat)):
         records = [r for r in data["history"] if r["scene"] == scene]
-        style_axis(ax, scene, index, records)
+        style_axis(ax, scene, index, records, err_key="ci95_half_width")
         for record in records:
             color = STYLES[record["method"]][0]
             proposed = record["method"] == "Link+MVD"
-            handle = ax.errorbar(record["history_lengths"], record["mean"], yerr=record["sd"],
-                                color=color, marker=None, linestyle="-", linewidth=1.35,
-                                capsize=2.5, capthick=0.9, elinewidth=0.9,
-                                label=record["method"], zorder=4 if proposed else 3)
+            handle = ax.errorbar(
+                record["history_lengths"], record["mean"], yerr=record["ci95_half_width"],
+                color=color, marker=None, linestyle="-", linewidth=1.35,
+                capsize=2.5, capthick=0.9, elinewidth=0.9,
+                label=record["method"], zorder=4 if proposed else 3,
+            )
             if index == 0:
                 handles.append(handle.lines[0])
         ax.set_xticks(HISTORY_LENGTHS)
@@ -248,9 +224,10 @@ def draw_dynamics(ax, records):
         color = STYLES[record["method"]][0]
         x = np.asarray(record["steps"]) / 1000.0
         train = np.asarray(record["mean"])
-        test, test_sd = np.asarray(record["test_mean"]), np.asarray(record["test_sd"])
+        test = np.asarray(record["test_mean"])
+        test_ci = np.asarray(record["test_ci95_half_width"])
         proposed = record["method"] == "Proposed H=5"
-        ax.fill_between(x, test - test_sd, test + test_sd,
+        ax.fill_between(x, test - test_ci, test + test_ci,
                         color=color, alpha=0.13, linewidth=0, zorder=1)
         ax.plot(x, train, color=color, linestyle=(0, (5, 3)), marker=None,
                 linewidth=1.3, zorder=2)
@@ -270,9 +247,9 @@ def plot_convergence(data, output):
                  if r["scene"] == scene and r["method"] == method)
             for method in CONVERGENCE_DISPLAY_METHODS
         ]
-        train_records = [dict(r, sd=np.zeros_like(r["mean"])) for r in records]
-        test_records = [dict(r, mean=r["test_mean"], sd=r["test_sd"]) for r in records]
-        style_axis(ax, scene, index, train_records + test_records)
+        train_records = [dict(r, ci95_half_width=np.zeros_like(r["mean"])) for r in records]
+        test_records = [dict(r, mean=r["test_mean"], ci95_half_width=r["test_ci95_half_width"]) for r in records]
+        style_axis(ax, scene, index, train_records + test_records, err_key="ci95_half_width")
         draw_dynamics(ax, records)
         ax.set_xticks([2, 10, 20, 30])
         ax.set_xlim(1.1, 30.9)
@@ -311,6 +288,7 @@ def main(argv=None):
         plot_history(data, args.output_dir)
     if args.figure in ("all", "convergence"):
         plot_convergence(data, args.output_dir)
+
 
 if __name__ == "__main__":
     main()

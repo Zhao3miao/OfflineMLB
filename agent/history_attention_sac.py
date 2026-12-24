@@ -186,15 +186,67 @@ class MatchedDifferentialHistorySACCritic(HistoryAttentionSACCritic):
     """Critic trained with absolute and matched-exogenous differential TD loss."""
 
 
-def matched_differential_loss(q1, q2, target, differential_weight=1.0):
+def build_cross_group_permutation(group_ids, rng):
+    """Return a permutation of pair slots so every pair crosses distinct groups."""
+    groups = [group for group in group_ids]
+    count = len(groups)
+    if count < 2:
+        raise ValueError("Cross-group pairing requires at least two pairs in a batch")
+    max_same = max(groups.count(group) for group in set(groups))
+    if max_same * 2 > count:
+        raise ValueError(
+            "Cannot form cross-group pairs when one measurement group exceeds half the batch"
+        )
+    for _ in range(16):
+        perm = rng.permutation(count)
+        if all(groups[idx] != groups[int(perm[idx])] for idx in range(count)):
+            return perm
+    perm = list(rng.permutation(count))
+    for idx in range(count):
+        if groups[idx] != groups[int(perm[idx])]:
+            continue
+        candidates = [
+            other
+            for other in range(count)
+            if other != idx
+            and groups[idx] != groups[int(perm[other])]
+            and groups[other] != groups[int(perm[idx])]
+        ]
+        if not candidates:
+            raise ValueError("Failed to construct a valid cross-group permutation")
+        swap_with = int(candidates[int(rng.integers(0, len(candidates)))])
+        perm[idx], perm[swap_with] = perm[swap_with], perm[idx]
+    result = torch.tensor(perm, dtype=torch.long).numpy()
+    if any(groups[idx] == groups[int(result[idx])] for idx in range(count)):
+        raise ValueError("Cross-group permutation still contains a same-group pair")
+    return result
+
+
+def paired_differential_loss(
+    q1, q2, target, differential_weight=1.0, partner_indices=None
+):
     if q1.shape[0] % 2:
-        raise ValueError("Matched differential batches must contain an even sample count")
+        raise ValueError("Paired differential batches must contain an even sample count")
     absolute = F.mse_loss(q1, target) + F.mse_loss(q2, target)
-    target_difference = target[0::2] - target[1::2]
-    q1_difference = q1[0::2] - q1[1::2]
-    q2_difference = q2[0::2] - q2[1::2]
+    if partner_indices is None:
+        q1_right, q2_right, target_right = q1[1::2], q2[1::2], target[1::2]
+    else:
+        q1_right = q1[1::2][partner_indices]
+        q2_right = q2[1::2][partner_indices]
+        target_right = target[1::2][partner_indices]
+    target_difference = target[0::2] - target_right
+    q1_difference = q1[0::2] - q1_right
+    q2_difference = q2[0::2] - q2_right
     differential = F.mse_loss(q1_difference, target_difference) + F.mse_loss(
         q2_difference, target_difference
     )
     total = absolute + float(differential_weight) * differential
     return total, absolute, differential
+
+
+def matched_differential_loss(q1, q2, target, differential_weight=1.0):
+    if q1.shape[0] % 2:
+        raise ValueError("Matched differential batches must contain an even sample count")
+    return paired_differential_loss(
+        q1, q2, target, differential_weight=differential_weight, partner_indices=None
+    )

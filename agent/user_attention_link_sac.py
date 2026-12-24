@@ -14,7 +14,9 @@ from agent.history_fusion_link_sac import HistoryFusionLinkEncoder
 from agent.link_snapshot_sac import mlp
 
 REPRESENTATION = "user_attention_residual_link_snapshot_sac"
+ATTENTION_ONLY_REPRESENTATION = "user_attention_only_residual_link_snapshot_sac"
 MEAN_ATTENTION_POOLING = "mean_plus_cio_query_user_attention"
+ATTENTION_ONLY_POOLING = "cio_query_user_attention_only"
 
 
 class CIOUserAttentionPool(nn.Module):
@@ -56,19 +58,23 @@ class UserAttentionLinkEncoder(HistoryFusionLinkEncoder):
                  link_pooling=MEAN_ATTENTION_POOLING):
         if fusion != "residual":
             raise ValueError("User attention uses residual history fusion")
-        if link_pooling != MEAN_ATTENTION_POOLING:
-            raise ValueError("Expected the full mean-plus-attention Link representation")
+        if link_pooling not in (MEAN_ATTENTION_POOLING, ATTENTION_ONLY_POOLING):
+            raise ValueError("Unsupported user attention link pooling")
         super().__init__(token_dim, global_dim, history_length, summary_dim, temporal_dim, fusion)
         self.link_pooling = link_pooling
         self.user_attention = CIOUserAttentionPool(summary_dim, attention_heads)
-        self.link_fusion = nn.Sequential(nn.Linear(2 * summary_dim, summary_dim), nn.ReLU())
+        input_dim = summary_dim if link_pooling == ATTENTION_ONLY_POOLING else 2 * summary_dim
+        self.link_fusion = nn.Sequential(nn.Linear(input_dim, summary_dim), nn.ReLU())
 
     def pool_links(self, link_tokens, valid_users, global_obs, count):
         cio = global_obs[..., :6]
         pair_cio = torch.stack([cio, cio[..., self.reverse_links]], dim=-1)
         attended = self.user_attention(link_tokens, valid_users, pair_cio)
-        mean = super().pool_links(link_tokens, valid_users, global_obs, count)
-        links = self.link_fusion(torch.cat([mean, attended], dim=-1))
+        if self.link_pooling == ATTENTION_ONLY_POOLING:
+            links = self.link_fusion(attended)
+        else:
+            mean = super().pool_links(link_tokens, valid_users, global_obs, count)
+            links = self.link_fusion(torch.cat([mean, attended], dim=-1))
         return links * valid_users.any(dim=2)[:, :, None, None].to(links.dtype)
 
 

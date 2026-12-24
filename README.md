@@ -18,7 +18,7 @@ The framework consists of three components:
 2. **Structured Snapshot Representation**: Combines mean and attention aggregation to encode population and directed-link context from unordered, incomplete user measurements. Recent snapshot context is fused with the current observation through a residual connection.
 3. **Matched Value-Difference Learning (MVD)**: Adds a value-difference objective to the standard temporal-difference loss using transitions matched by measurement condition across different control rollouts.
 
-Experiments cover one map-based simulation and three anonymized measurement-driven settings, **Site A**, **Site B**, and **Site C**. Each setting contains ten training environments and ten test environments. Both environment types expose snapshot observations to the policy.
+Simulations cover one map-based setting and three anonymized measurement-driven settings, **Site A**, **Site B**, and **Site C**. Each setting contains ten training environments and ten test environments. Both environment types expose snapshot observations to the policy.
 
 The table below summarizes the publicly available project materials.
 
@@ -29,7 +29,7 @@ The table below summarizes the publicly available project materials.
 
 ✓ Publicly provided; ✗ Not distributed.
 
-The repository includes SAC, SAC+MVD, Link, Link+MVD, Transformer SAC, CQL, and IQL, together with non-learning baselines, history-length experiments, matched-sampling ablations, offline-rollout-count experiments, and training/test performance curves.
+The repository includes SAC, SAC+MVD, Link, Link+MVD, Transformer SAC, CQL, and IQL, together with non-learning baselines, history-length simulations, matched-sampling ablations, offline-rollout-count simulations, and training/test performance curves.
 
 ## 🖼️ Visualizations
 
@@ -74,7 +74,7 @@ python scripts/summarize_results.py
 
 The summary script writes `results/summary.json` and `results/summary.md`.
 
-### 2. Reproduce Experiments
+### 2. Reproduce Simulations
 
 #### Step 1: Prepare Offline Data (Offline Reward Relabeling, Optional)
 
@@ -105,12 +105,10 @@ python train_link_mvd.py \
 
 To use the offline data collected in Step 1, set `--dataset` to `offline_data/custom_map_64/train_manifest.json`.
 
-With all required datasets prepared, run the main experiments for each seed:
+With all required datasets prepared, run the main simulations for each seed (42, 233, 666, 888, 999):
 
 ```bash
 bash scripts/run_main.sh 42
-bash scripts/run_main.sh 233
-bash scripts/run_main.sh 666
 ```
 
 Run other suites in the same way, for example:

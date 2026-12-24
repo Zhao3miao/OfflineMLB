@@ -6,51 +6,44 @@ if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[0-9]+$ ]]; then
 fi
 SEED="$1"
 cd "$(dirname "$0")/.."
-python train_sac.py --dataset offline_data/rollouts_64/map/train_manifest.json --output-dir "results/ablation/shuffled_td/map/sac_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 10
-python eval_sac.py --run-dir "results/ablation/shuffled_td/map/sac_h5/seed_${SEED}" --train-env-list data/scenarios/map/train_envs.json --test-env-list data/scenarios/map/test_envs.json --seed "$SEED"
-python train_sac.py --dataset offline_data/rollouts_64/map/train_manifest.json --output-dir "results/ablation/matched_td/map/sac_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 10 --sampling matched
-python eval_sac.py --run-dir "results/ablation/matched_td/map/sac_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/map/train_envs.json --test-env-list data/scenarios/map/test_envs.json --seed "$SEED"
-python train_sac_mvd.py --dataset offline_data/rollouts_64/map/train_manifest.json --output-dir "results/ablation/matched_mvd/map/sac_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 10
-python eval_sac_mvd.py --run-dir "results/ablation/matched_mvd/map/sac_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/map/train_envs.json --test-env-list data/scenarios/map/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/map/train_manifest.json --output-dir "results/ablation/shuffled_td/map/link_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 10
-python eval_link.py --run-dir "results/ablation/shuffled_td/map/link_h5/seed_${SEED}" --train-env-list data/scenarios/map/train_envs.json --test-env-list data/scenarios/map/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/map/train_manifest.json --output-dir "results/ablation/matched_td/map/link_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 10 --sampling matched
-python eval_link.py --run-dir "results/ablation/matched_td/map/link_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/map/train_envs.json --test-env-list data/scenarios/map/test_envs.json --seed "$SEED"
-python train_link_mvd.py --dataset offline_data/rollouts_64/map/train_manifest.json --output-dir "results/ablation/matched_mvd/map/link_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 10
-python eval_link_mvd.py --run-dir "results/ablation/matched_mvd/map/link_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/map/train_envs.json --test-env-list data/scenarios/map/test_envs.json --seed "$SEED"
-python train_sac.py --dataset offline_data/rollouts_64/site_a/train_manifest.json --output-dir "results/ablation/shuffled_td/site_a/sac_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_sac.py --run-dir "results/ablation/shuffled_td/site_a/sac_h5/seed_${SEED}" --train-env-list data/scenarios/site_a/train_envs.json --test-env-list data/scenarios/site_a/test_envs.json --seed "$SEED"
-python train_sac.py --dataset offline_data/rollouts_64/site_a/train_manifest.json --output-dir "results/ablation/matched_td/site_a/sac_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1 --sampling matched
-python eval_sac.py --run-dir "results/ablation/matched_td/site_a/sac_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/site_a/train_envs.json --test-env-list data/scenarios/site_a/test_envs.json --seed "$SEED"
-python train_sac_mvd.py --dataset offline_data/rollouts_64/site_a/train_manifest.json --output-dir "results/ablation/matched_mvd/site_a/sac_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_sac_mvd.py --run-dir "results/ablation/matched_mvd/site_a/sac_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/site_a/train_envs.json --test-env-list data/scenarios/site_a/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/site_a/train_manifest.json --output-dir "results/ablation/shuffled_td/site_a/link_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_link.py --run-dir "results/ablation/shuffled_td/site_a/link_h5/seed_${SEED}" --train-env-list data/scenarios/site_a/train_envs.json --test-env-list data/scenarios/site_a/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/site_a/train_manifest.json --output-dir "results/ablation/matched_td/site_a/link_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1 --sampling matched
-python eval_link.py --run-dir "results/ablation/matched_td/site_a/link_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/site_a/train_envs.json --test-env-list data/scenarios/site_a/test_envs.json --seed "$SEED"
-python train_link_mvd.py --dataset offline_data/rollouts_64/site_a/train_manifest.json --output-dir "results/ablation/matched_mvd/site_a/link_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_link_mvd.py --run-dir "results/ablation/matched_mvd/site_a/link_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/site_a/train_envs.json --test-env-list data/scenarios/site_a/test_envs.json --seed "$SEED"
-python train_sac.py --dataset offline_data/rollouts_64/site_b/train_manifest.json --output-dir "results/ablation/shuffled_td/site_b/sac_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_sac.py --run-dir "results/ablation/shuffled_td/site_b/sac_h5/seed_${SEED}" --train-env-list data/scenarios/site_b/train_envs.json --test-env-list data/scenarios/site_b/test_envs.json --seed "$SEED"
-python train_sac.py --dataset offline_data/rollouts_64/site_b/train_manifest.json --output-dir "results/ablation/matched_td/site_b/sac_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1 --sampling matched
-python eval_sac.py --run-dir "results/ablation/matched_td/site_b/sac_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/site_b/train_envs.json --test-env-list data/scenarios/site_b/test_envs.json --seed "$SEED"
-python train_sac_mvd.py --dataset offline_data/rollouts_64/site_b/train_manifest.json --output-dir "results/ablation/matched_mvd/site_b/sac_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_sac_mvd.py --run-dir "results/ablation/matched_mvd/site_b/sac_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/site_b/train_envs.json --test-env-list data/scenarios/site_b/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/site_b/train_manifest.json --output-dir "results/ablation/shuffled_td/site_b/link_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_link.py --run-dir "results/ablation/shuffled_td/site_b/link_h5/seed_${SEED}" --train-env-list data/scenarios/site_b/train_envs.json --test-env-list data/scenarios/site_b/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/site_b/train_manifest.json --output-dir "results/ablation/matched_td/site_b/link_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1 --sampling matched
-python eval_link.py --run-dir "results/ablation/matched_td/site_b/link_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/site_b/train_envs.json --test-env-list data/scenarios/site_b/test_envs.json --seed "$SEED"
-python train_link_mvd.py --dataset offline_data/rollouts_64/site_b/train_manifest.json --output-dir "results/ablation/matched_mvd/site_b/link_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_link_mvd.py --run-dir "results/ablation/matched_mvd/site_b/link_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/site_b/train_envs.json --test-env-list data/scenarios/site_b/test_envs.json --seed "$SEED"
-python train_sac.py --dataset offline_data/rollouts_64/site_c/train_manifest.json --output-dir "results/ablation/shuffled_td/site_c/sac_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_sac.py --run-dir "results/ablation/shuffled_td/site_c/sac_h5/seed_${SEED}" --train-env-list data/scenarios/site_c/train_envs.json --test-env-list data/scenarios/site_c/test_envs.json --seed "$SEED"
-python train_sac.py --dataset offline_data/rollouts_64/site_c/train_manifest.json --output-dir "results/ablation/matched_td/site_c/sac_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1 --sampling matched
-python eval_sac.py --run-dir "results/ablation/matched_td/site_c/sac_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/site_c/train_envs.json --test-env-list data/scenarios/site_c/test_envs.json --seed "$SEED"
-python train_sac_mvd.py --dataset offline_data/rollouts_64/site_c/train_manifest.json --output-dir "results/ablation/matched_mvd/site_c/sac_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_sac_mvd.py --run-dir "results/ablation/matched_mvd/site_c/sac_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/site_c/train_envs.json --test-env-list data/scenarios/site_c/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/site_c/train_manifest.json --output-dir "results/ablation/shuffled_td/site_c/link_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_link.py --run-dir "results/ablation/shuffled_td/site_c/link_h5/seed_${SEED}" --train-env-list data/scenarios/site_c/train_envs.json --test-env-list data/scenarios/site_c/test_envs.json --seed "$SEED"
-python train_link.py --dataset offline_data/rollouts_64/site_c/train_manifest.json --output-dir "results/ablation/matched_td/site_c/link_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1 --sampling matched
-python eval_link.py --run-dir "results/ablation/matched_td/site_c/link_h5_matched_td/seed_${SEED}" --train-env-list data/scenarios/site_c/train_envs.json --test-env-list data/scenarios/site_c/test_envs.json --seed "$SEED"
-python train_link_mvd.py --dataset offline_data/rollouts_64/site_c/train_manifest.json --output-dir "results/ablation/matched_mvd/site_c/link_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale 1
-python eval_link_mvd.py --run-dir "results/ablation/matched_mvd/site_c/link_mvd_h5/seed_${SEED}" --train-env-list data/scenarios/site_c/train_envs.json --test-env-list data/scenarios/site_c/test_envs.json --seed "$SEED"
+for SCENE in map site_a site_b site_c; do
+    SCALE=1
+    if [ "$SCENE" = "map" ]; then
+        SCALE=10
+    fi
+    DATA="offline_data/rollouts_64/${SCENE}/train_manifest.json"
+    TR="data/scenarios/${SCENE}/train_envs.json"
+    TE="data/scenarios/${SCENE}/test_envs.json"
+
+    # Global-state SAC H=5 (Shuffled TD / Matched TD / Matched TD+MVD)
+    python train_sac.py --dataset "$DATA" --output-dir "results/ablation/shuffled_td/${SCENE}/sac_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale "$SCALE"
+    python eval_sac.py --run-dir "results/ablation/shuffled_td/${SCENE}/sac_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_sac.py --dataset "$DATA" --output-dir "results/ablation/matched_td/${SCENE}/sac_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale "$SCALE" --sampling matched
+    python eval_sac.py --run-dir "results/ablation/matched_td/${SCENE}/sac_h5_matched_td/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_sac_mvd.py --dataset "$DATA" --output-dir "results/ablation/matched_mvd/${SCENE}/sac_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale "$SCALE"
+    python eval_sac_mvd.py --run-dir "results/ablation/matched_mvd/${SCENE}/sac_mvd_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+
+    # Link (Mean) H=5 (Shuffled TD / Matched TD+MVD)
+    python train_link.py --dataset "$DATA" --output-dir "results/ablation/shuffled_td/${SCENE}/link_mean_h5/seed_${SEED}" --history-length 5 --link-pooling mean --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link.py --run-dir "results/ablation/shuffled_td/${SCENE}/link_mean_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_link_mvd.py --dataset "$DATA" --output-dir "results/ablation/matched_mvd/${SCENE}/link_mean_mvd_h5/seed_${SEED}" --history-length 5 --link-pooling mean --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link_mvd.py --run-dir "results/ablation/matched_mvd/${SCENE}/link_mean_mvd_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+
+    # Link (Attention) H=5 (Shuffled TD / Matched TD+MVD)
+    python train_link.py --dataset "$DATA" --output-dir "results/ablation/shuffled_td/${SCENE}/link_attention_h5/seed_${SEED}" --history-length 5 --link-pooling attention --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link.py --run-dir "results/ablation/shuffled_td/${SCENE}/link_attention_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_link_mvd.py --dataset "$DATA" --output-dir "results/ablation/matched_mvd/${SCENE}/link_attention_mvd_h5/seed_${SEED}" --history-length 5 --link-pooling attention --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link_mvd.py --run-dir "results/ablation/matched_mvd/${SCENE}/link_attention_mvd_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+
+    # Link (Mean + Attention) H=5 (Shuffled TD / Matched TD / TD+Random / TD+Cross-group / Matched TD+MVD)
+    python train_link.py --dataset "$DATA" --output-dir "results/ablation/shuffled_td/${SCENE}/link_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link.py --run-dir "results/ablation/shuffled_td/${SCENE}/link_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_link.py --dataset "$DATA" --output-dir "results/ablation/matched_td/${SCENE}/link_h5_matched_td/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale "$SCALE" --sampling matched
+    python eval_link.py --run-dir "results/ablation/matched_td/${SCENE}/link_h5_matched_td/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_link_mvd.py --dataset "$DATA" --output-dir "results/ablation/random_pair/${SCENE}/link_h5_random_pair/seed_${SEED}" --history-length 5 --differential-pairing random --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link_mvd.py --run-dir "results/ablation/random_pair/${SCENE}/link_h5_random_pair/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_link_mvd.py --dataset "$DATA" --output-dir "results/ablation/cross_group/${SCENE}/link_h5_cross_group/seed_${SEED}" --history-length 5 --differential-pairing cross_group --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link_mvd.py --run-dir "results/ablation/cross_group/${SCENE}/link_h5_cross_group/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+    python train_link_mvd.py --dataset "$DATA" --output-dir "results/ablation/matched_mvd/${SCENE}/link_mvd_h5/seed_${SEED}" --history-length 5 --seed "$SEED" --reward-scale "$SCALE"
+    python eval_link_mvd.py --run-dir "results/ablation/matched_mvd/${SCENE}/link_mvd_h5/seed_${SEED}" --train-env-list "$TR" --test-env-list "$TE" --seed "$SEED"
+done
